@@ -12,13 +12,15 @@ jobs:
       - name: Install OCI CLI
         run: pip install --upgrade oci-cli
 
-      - name: Configure OCI CLI
+      - name: Configure OCI CLI and Launch VM
         env:
           OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
           OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
           OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
           OCI_REGION: ${{ secrets.OCI_REGION }}
           OCI_PRIVATE_KEY_B64: ${{ secrets.OCI_PRIVATE_KEY_B64 }}
+          OCI_SUBNET_OCID: ${{ secrets.OCI_SUBNET_OCID }}
+          OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
         run: |
           mkdir -p ~/.oci
           echo "$OCI_PRIVATE_KEY_B64" | base64 -d > ~/.oci/oci_api_key.pem
@@ -32,36 +34,38 @@ jobs:
           key_file=/home/runner/.oci/oci_api_key.pem
           EOF
 
-      - name: Check existing VM
-        id: check
-        env:
-          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
-        run: |
+          echo "=== Comprobando instancias existentes ==="
           COUNT=$(oci compute instance list \
             --compartment-id "$OCI_TENANCY_OCID" \
             --display-name "brawl-farm-vm" \
             --lifecycle-state RUNNING \
             --query 'length(data)' --raw-output 2>/dev/null || echo 0)
-          echo "exists=$COUNT" >> $GITHUB_OUTPUT
+          echo "COUNT=$COUNT"
 
-      - name: Launch Ampere A1 VM
-        if: steps.check.outputs.exists == '0'
-        env:
-          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
-          OCI_SUBNET_OCID: ${{ secrets.OCI_SUBNET_OCID }}
-          OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
-        run: |
+          if [ "${COUNT:-0}" -gt 0 ]; then
+            echo "Ya existe una instancia RUNNING."
+            exit 0
+          fi
+
+          echo "=== Obteniendo dominio e imagen ==="
           AD=$(oci iam availability-domain list \
             --compartment-id "$OCI_TENANCY_OCID" \
             --query "data[0].name" --raw-output)
+          echo "AD=$AD"
 
           IMAGE_ID=$(oci compute image list \
             --compartment-id "$OCI_TENANCY_OCID" \
             --operating-system "Canonical Ubuntu" \
+            --operating-system-version "22.04 Minimal" \
             --shape "VM.Standard.A1.Flex" \
             --query "data[0].id" --raw-output)
+          echo "IMAGE_ID=$IMAGE_ID"
 
-          if oci compute instance launch \
+          echo "=== Creando metadata SSH ==="
+          python3 -c "import json, os; print(json.dumps({'ssh_authorized_keys': os.environ['OCI_SSH_PUBLIC_KEY']}))" > metadata.json
+
+          echo "=== Intentando lanzar VM ==="
+          oci compute instance launch \
             --compartment-id "$OCI_TENANCY_OCID" \
             --availability-domain "$AD" \
             --shape "VM.Standard.A1.Flex" \
@@ -71,8 +75,4 @@ jobs:
             --assign-public-ip true \
             --display-name "brawl-farm-vm" \
             --boot-volume-size-in-gbs 50 \
-            --metadata "{\"ssh_authorized_keys\": \"$OCI_SSH_PUBLIC_KEY\"}"; then
-            echo "Instancia creada"
-          else
-            echo "Sin capacidad todavia. Reintento en 15 min."
-          fi
+            --metadata file://metadata.json
