@@ -1,0 +1,78 @@
+name: Oracle ARM Catcher Madrid
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install OCI CLI
+        run: pip install --upgrade oci-cli
+
+      - name: Configure OCI CLI
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_PRIVATE_KEY_B64: ${{ secrets.OCI_PRIVATE_KEY_B64 }}
+        run: |
+          mkdir -p ~/.oci
+          echo "$OCI_PRIVATE_KEY_B64" | base64 -d > ~/.oci/oci_api_key.pem
+          chmod 600 ~/.oci/oci_api_key.pem
+          cat <<EOF > ~/.oci/config
+          [DEFAULT]
+          user=$OCI_USER_OCID
+          fingerprint=$OCI_FINGERPRINT
+          tenancy=$OCI_TENANCY_OCID
+          region=$OCI_REGION
+          key_file=/home/runner/.oci/oci_api_key.pem
+          EOF
+
+      - name: Check existing VM
+        id: check
+        env:
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+        run: |
+          COUNT=$(oci compute instance list \
+            --compartment-id "$OCI_TENANCY_OCID" \
+            --display-name "brawl-farm-vm" \
+            --lifecycle-state RUNNING \
+            --query 'length(data)' --raw-output 2>/dev/null || echo 0)
+          echo "exists=$COUNT" >> $GITHUB_OUTPUT
+
+      - name: Launch Ampere A1 VM
+        if: steps.check.outputs.exists == '0'
+        env:
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_SUBNET_OCID: ${{ secrets.OCI_SUBNET_OCID }}
+          OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
+        run: |
+          AD=$(oci iam availability-domain list \
+            --compartment-id "$OCI_TENANCY_OCID" \
+            --query "data[0].name" --raw-output)
+
+          IMAGE_ID=$(oci compute image list \
+            --compartment-id "$OCI_TENANCY_OCID" \
+            --operating-system "Canonical Ubuntu" \
+            --shape "VM.Standard.A1.Flex" \
+            --query "data[0].id" --raw-output)
+
+          if oci compute instance launch \
+            --compartment-id "$OCI_TENANCY_OCID" \
+            --availability-domain "$AD" \
+            --shape "VM.Standard.A1.Flex" \
+            --shape-config '{"ocpus": 2, "memoryInGBs": 12}' \
+            --image-id "$IMAGE_ID" \
+            --subnet-id "$OCI_SUBNET_OCID" \
+            --assign-public-ip true \
+            --display-name "brawl-farm-vm" \
+            --boot-volume-size-in-gbs 50 \
+            --metadata "{\"ssh_authorized_keys\": \"$OCI_SSH_PUBLIC_KEY\"}"; then
+            echo "Instancia creada"
+          else
+            echo "Sin capacidad todavia. Reintento en 15 min."
+          fi
