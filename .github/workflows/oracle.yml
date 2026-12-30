@@ -1,8 +1,6 @@
-name: Oracle ARM Catcher Madrid
+name: Oracle ARM Catcher Frankfurt
 
 on:
-  schedule:
-    - cron: '15 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -25,9 +23,8 @@ jobs:
           OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
           OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
           OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
-          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_REGION: eu-frankfurt-1
           OCI_PRIVATE_KEY_B64: ${{ secrets.OCI_PRIVATE_KEY_B64 }}
-          OCI_SUBNET_OCID: ${{ secrets.OCI_SUBNET_OCID }}
           OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
           OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING: 'True'
         run: |
@@ -45,7 +42,7 @@ jobs:
           EOF
           chmod 600 ~/.oci/config
 
-          for name in OCI_USER_OCID OCI_FINGERPRINT OCI_TENANCY_OCID OCI_REGION OCI_SUBNET_OCID OCI_SSH_PUBLIC_KEY; do
+          for name in OCI_USER_OCID OCI_FINGERPRINT OCI_TENANCY_OCID OCI_REGION OCI_SSH_PUBLIC_KEY; do
             if [ -z "${!name}" ]; then echo "Missing GitHub secret: $name" >&2; exit 1; fi
           done
           if [ ! -s ~/.oci/oci_api_key.pem ]; then echo 'OCI private key is empty' >&2; exit 1; fi
@@ -60,6 +57,20 @@ jobs:
             echo 'brawl-farm-vm already exists; skipping launch.'
             exit 0
           fi
+
+          echo '=== Create Frankfurt public network ==='
+          VCN_JSON=$(oci network vcn create --compartment-id "$OCI_TENANCY_OCID" --cidr-block 10.1.0.0/16 --display-name vcn-brawl-fra --dns-label brawlfra --query data --output json)
+          VCN_ID=$(printf '%s' "$VCN_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
+          ROUTE_TABLE_ID=$(printf '%s' "$VCN_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['default-route-table-id'])")
+          SECURITY_LIST_ID=$(printf '%s' "$VCN_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['default-security-list-id'])")
+          IGW_ID=$(oci network internet-gateway create --compartment-id "$OCI_TENANCY_OCID" --vcn-id "$VCN_ID" --is-enabled true --display-name igw-brawl-fra --query 'data.id' --raw-output)
+          printf '[{"destination":"0.0.0.0/0","destinationType":"CIDR_BLOCK","networkEntityId":"%s"}]' "$IGW_ID" > route-rules.json
+          oci network route-table update --rt-id "$ROUTE_TABLE_ID" --route-rules file://route-rules.json --force --query data.id --raw-output
+          printf '[{"source":"0.0.0.0/0","protocol":"6","tcpOptions":{"destinationPortRange":{"min":22,"max":22}}}]' > ingress-rules.json
+          printf '[{"destination":"0.0.0.0/0","protocol":"all"}]' > egress-rules.json
+          oci network security-list update --security-list-id "$SECURITY_LIST_ID" --ingress-security-rules file://ingress-rules.json --egress-security-rules file://egress-rules.json --force --query data.id --raw-output
+          SUBNET_ID=$(oci network subnet create --compartment-id "$OCI_TENANCY_OCID" --vcn-id "$VCN_ID" --cidr-block 10.1.0.0/24 --display-name subnet-public-brawl-fra --dns-label brawlfra --route-table-id "$ROUTE_TABLE_ID" --security-list-ids "[\"$SECURITY_LIST_ID\"]" --prohibit-public-ip-on-vnic false --query 'data.id' --raw-output)
+          echo "SUBNET_ID=$SUBNET_ID"
 
           echo '=== Select latest Ubuntu image compatible with A1 ==='
           AD=$(oci iam availability-domain list --compartment-id "$OCI_TENANCY_OCID" --query 'data[0].name' --raw-output)
@@ -77,9 +88,8 @@ jobs:
             --shape 'VM.Standard.A1.Flex' \
             --shape-config '{"ocpus":2,"memoryInGBs":12}' \
             --image-id "$IMAGE_ID" \
-            --subnet-id "$OCI_SUBNET_OCID" \
+            --subnet-id "$SUBNET_ID" \
             --assign-public-ip true \
             --display-name 'brawl-farm-vm' \
             --boot-volume-size-in-gbs 50 \
             --metadata file://metadata.json
-          exit 1
