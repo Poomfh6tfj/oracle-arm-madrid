@@ -1,10 +1,16 @@
 name: Oracle ARM Catcher Madrid
 
 on:
+  schedule:
+    - cron: '15 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: oracle-arm-launch
+  cancel-in-progress: false
 
 jobs:
   launch:
@@ -47,6 +53,13 @@ jobs:
           echo '=== Verify OCI identity and region ==='
           oci iam region list --query 'data[].name' --raw-output >/dev/null
           echo "Region configured: $OCI_REGION"
+
+          echo '=== Check for an existing brawl-farm-vm ==='
+          INSTANCE_NAMES=$(oci compute instance list --compartment-id "$OCI_TENANCY_OCID" --all --query 'data[]."display-name"' --raw-output)
+          if printf '%s\n' "$INSTANCE_NAMES" | grep -Fxq 'brawl-farm-vm'; then
+            echo 'brawl-farm-vm already exists; skipping launch.'
+            exit 0
+          fi
 
           echo '=== Select latest Ubuntu image compatible with A1 ==='
           AD=$(oci iam availability-domain list --compartment-id "$OCI_TENANCY_OCID" --query 'data[0].name' --raw-output)
