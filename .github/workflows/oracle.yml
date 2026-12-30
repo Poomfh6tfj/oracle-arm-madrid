@@ -1,4 +1,4 @@
-name: Oracle ARM Catcher Frankfurt
+name: Oracle ARM Catcher Madrid
 
 on:
   workflow_dispatch:
@@ -23,8 +23,9 @@ jobs:
           OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
           OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
           OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
-          OCI_REGION: eu-frankfurt-1
+          OCI_REGION: ${{ secrets.OCI_REGION }}
           OCI_PRIVATE_KEY_B64: ${{ secrets.OCI_PRIVATE_KEY_B64 }}
+          OCI_SUBNET_OCID: ${{ secrets.OCI_SUBNET_OCID }}
           OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
           OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING: 'True'
         run: |
@@ -47,51 +48,12 @@ jobs:
           done
           if [ ! -s ~/.oci/oci_api_key.pem ]; then echo 'OCI private key is empty' >&2; exit 1; fi
 
-          echo '=== Subscribe tenancy to Frankfurt from home region ==='
-          if ! oci --region eu-madrid-1 iam region-subscription create --tenancy-id "$OCI_TENANCY_OCID" --region-key FRA --output json > subscription.json 2> subscription-error.log; then
-            if grep -q '409' subscription-error.log; then
-              echo 'Frankfurt subscription create returned conflict; details follow.'
-              cat subscription-error.log >&2
-            else
-              cat subscription-error.log >&2
-              exit 1
-            fi
-          else
-            cat subscription.json
-          fi
-          SUB_JSON=$(oci --region eu-madrid-1 iam region-subscription list --tenancy-id "$OCI_TENANCY_OCID" --output json)
-          SUB_STATUS=$(printf '%s' "$SUB_JSON" | python3 -c "import json,sys; print(next((r.get('status','') for r in json.load(sys.stdin).get('data',[]) if r.get('region-name')=='eu-frankfurt-1'),''))")
-          echo "Frankfurt subscription status: $SUB_STATUS"
-          echo "$SUB_JSON"
-          if [ "$SUB_STATUS" != 'READY' ] && [ "$SUB_STATUS" != 'SUCCEEDED' ]; then
-            echo 'Frankfurt subscription is not active yet; stopping before regional provisioning.' >&2
-            exit 1
-          fi
-
-          echo '=== Verify Frankfurt access ==='
-          oci iam region list --query 'data[].name' --raw-output >/dev/null
-          echo "Region configured: $OCI_REGION"
-
           echo '=== Check for an existing brawl-farm-vm ==='
           INSTANCE_NAMES=$(oci compute instance list --compartment-id "$OCI_TENANCY_OCID" --all --query 'data[]."display-name"' --raw-output)
           if printf '%s\n' "$INSTANCE_NAMES" | grep -Fxq 'brawl-farm-vm'; then
             echo 'brawl-farm-vm already exists; skipping launch.'
             exit 0
           fi
-
-          echo '=== Create Frankfurt public network ==='
-          VCN_JSON=$(oci network vcn create --compartment-id "$OCI_TENANCY_OCID" --cidr-block 10.1.0.0/16 --display-name vcn-brawl-fra --dns-label brawlfra --query data --output json)
-          VCN_ID=$(printf '%s' "$VCN_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
-          ROUTE_TABLE_ID=$(printf '%s' "$VCN_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['default-route-table-id'])")
-          SECURITY_LIST_ID=$(printf '%s' "$VCN_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['default-security-list-id'])")
-          IGW_ID=$(oci network internet-gateway create --compartment-id "$OCI_TENANCY_OCID" --vcn-id "$VCN_ID" --is-enabled true --display-name igw-brawl-fra --query 'data.id' --raw-output)
-          printf '[{"destination":"0.0.0.0/0","destinationType":"CIDR_BLOCK","networkEntityId":"%s"}]' "$IGW_ID" > route-rules.json
-          oci network route-table update --rt-id "$ROUTE_TABLE_ID" --route-rules file://route-rules.json --force --query data.id --raw-output
-          printf '[{"source":"0.0.0.0/0","protocol":"6","tcpOptions":{"destinationPortRange":{"min":22,"max":22}}}]' > ingress-rules.json
-          printf '[{"destination":"0.0.0.0/0","protocol":"all"}]' > egress-rules.json
-          oci network security-list update --security-list-id "$SECURITY_LIST_ID" --ingress-security-rules file://ingress-rules.json --egress-security-rules file://egress-rules.json --force --query data.id --raw-output
-          SUBNET_ID=$(oci network subnet create --compartment-id "$OCI_TENANCY_OCID" --vcn-id "$VCN_ID" --cidr-block 10.1.0.0/24 --display-name subnet-public-brawl-fra --dns-label brawlfra --route-table-id "$ROUTE_TABLE_ID" --security-list-ids "[\"$SECURITY_LIST_ID\"]" --prohibit-public-ip-on-vnic false --query 'data.id' --raw-output)
-          echo "SUBNET_ID=$SUBNET_ID"
 
           echo '=== Select latest Ubuntu image compatible with A1 ==='
           AD=$(oci iam availability-domain list --compartment-id "$OCI_TENANCY_OCID" --query 'data[0].name' --raw-output)
@@ -109,7 +71,7 @@ jobs:
             --shape 'VM.Standard.A1.Flex' \
             --shape-config '{"ocpus":2,"memoryInGBs":12}' \
             --image-id "$IMAGE_ID" \
-            --subnet-id "$SUBNET_ID" \
+            --subnet-id "$OCI_SUBNET_OCID" \
             --assign-public-ip true \
             --display-name 'brawl-farm-vm' \
             --boot-volume-size-in-gbs 50 \
