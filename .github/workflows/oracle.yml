@@ -61,6 +61,7 @@ jobs:
           SUB_JSON=$(oci --region eu-madrid-1 iam region-subscription list --tenancy-id "$OCI_TENANCY_OCID" --output json)
           SUB_STATUS=$(printf '%s' "$SUB_JSON" | python3 -c "import json,sys; print(next((r.get('status','') for r in json.load(sys.stdin).get('data',[]) if r.get('region-name')=='eu-frankfurt-1'),''))")
           echo "Frankfurt subscription status: $SUB_STATUS"
+          echo "$SUB_JSON"
           if [ "$SUB_STATUS" != 'READY' ] && [ "$SUB_STATUS" != 'SUCCEEDED' ]; then
             echo 'Frankfurt subscription is not active yet; stopping before regional provisioning.' >&2
             exit 1
