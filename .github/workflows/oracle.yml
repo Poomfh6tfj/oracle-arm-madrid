@@ -51,8 +51,11 @@ jobs:
           echo "Region configured: $OCI_REGION"
 
           echo '=== Check existing VM ==='
-          INSTANCE_JSON=$(oci compute instance list --compartment-id "$OCI_TENANCY_OCID" --all --output json)
-          INSTANCE_COUNT=$(printf '%s' "$INSTANCE_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); print(sum(1 for x in d.get('data',[]) if x.get('display-name')=='brawl-farm-vm' and x.get('lifecycle-state')!='TERMINATED'))")
+          INSTANCE_COUNT=$(oci compute instance list --compartment-id "$OCI_TENANCY_OCID" --all --query "length(data[?\"display-name\"=='brawl-farm-vm' && \"lifecycle-state\"!='TERMINATED'])" --raw-output)
+          if [[ ! "$INSTANCE_COUNT" =~ ^[0-9]+$ ]]; then
+            echo "OCI returned an invalid instance count: '$INSTANCE_COUNT'" >&2
+            exit 1
+          fi
           echo "Matching non-terminated instances: $INSTANCE_COUNT"
           if [ "$INSTANCE_COUNT" -gt 0 ]; then
             echo 'A brawl-farm-vm instance already exists or is provisioning. Skipping launch.'
