@@ -50,7 +50,8 @@ jobs:
           echo '=== Subscribe tenancy to Frankfurt from home region ==='
           if ! oci --region eu-madrid-1 iam region-subscription create --tenancy-id "$OCI_TENANCY_OCID" --region-key FRA --output json > subscription.json 2> subscription-error.log; then
             if grep -q '409' subscription-error.log; then
-              echo 'Frankfurt subscription already exists; checking its status.'
+              echo 'Frankfurt subscription create returned conflict; details follow.'
+              cat subscription-error.log >&2
             else
               cat subscription-error.log >&2
               exit 1
