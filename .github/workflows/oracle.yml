@@ -1,8 +1,6 @@
 name: Oracle ARM Catcher Madrid
 
 on:
-  schedule:
-    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -49,18 +47,6 @@ jobs:
           echo '=== Verify OCI identity and region ==='
           oci iam region list --query 'data[].name' --raw-output >/dev/null
           echo "Region configured: $OCI_REGION"
-
-          echo '=== Check existing VM ==='
-          INSTANCE_COUNT=$(oci compute instance list --compartment-id "$OCI_TENANCY_OCID" --all --query "length(data[?\"display-name\"=='brawl-farm-vm' && \"lifecycle-state\"!='TERMINATED'])" --raw-output)
-          if [[ ! "$INSTANCE_COUNT" =~ ^[0-9]+$ ]]; then
-            echo "OCI returned an invalid instance count: '$INSTANCE_COUNT'" >&2
-            exit 1
-          fi
-          echo "Matching non-terminated instances: $INSTANCE_COUNT"
-          if [ "$INSTANCE_COUNT" -gt 0 ]; then
-            echo 'A brawl-farm-vm instance already exists or is provisioning. Skipping launch.'
-            exit 0
-          fi
 
           echo '=== Select latest Ubuntu image compatible with A1 ==='
           AD=$(oci iam availability-domain list --compartment-id "$OCI_TENANCY_OCID" --query 'data[0].name' --raw-output)
