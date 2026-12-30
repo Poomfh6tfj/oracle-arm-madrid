@@ -47,7 +47,25 @@ jobs:
           done
           if [ ! -s ~/.oci/oci_api_key.pem ]; then echo 'OCI private key is empty' >&2; exit 1; fi
 
-          echo '=== Verify OCI identity and region ==='
+          echo '=== Subscribe tenancy to Frankfurt from home region ==='
+          if ! oci --region eu-madrid-1 iam region-subscription create --tenancy-id "$OCI_TENANCY_OCID" --region-key FRA --output json > subscription.json 2> subscription-error.log; then
+            if grep -q '409' subscription-error.log; then
+              echo 'Frankfurt subscription already exists; checking its status.'
+            else
+              cat subscription-error.log >&2
+              exit 1
+            fi
+          else
+            cat subscription.json
+          fi
+          SUB_STATUS=$(oci --region eu-madrid-1 iam region-subscription list --tenancy-id "$OCI_TENANCY_OCID" --query "data[?\"region-name\`=='eu-frankfurt-1'].status | [0]" --raw-output)
+          echo "Frankfurt subscription status: $SUB_STATUS"
+          if [ "$SUB_STATUS" != 'READY' ] && [ "$SUB_STATUS" != 'SUCCEEDED' ]; then
+            echo 'Frankfurt subscription is not active yet; stopping before regional provisioning.' >&2
+            exit 1
+          fi
+
+          echo '=== Verify Frankfurt access ==='
           oci iam region list --query 'data[].name' --raw-output >/dev/null
           echo "Region configured: $OCI_REGION"
 
