@@ -58,27 +58,15 @@ jobs:
 
           python3 -c "import json, os; print(json.dumps({'ssh_authorized_keys': os.environ['OCI_SSH_PUBLIC_KEY']}))" > metadata.json
           echo '=== Launch A1 VM (2 OCPU, 12 GB) ==='
-          for attempt in 1 2 3; do
-            echo "Launch attempt $attempt of 3"
-            if oci compute instance launch \
-              --compartment-id "$OCI_TENANCY_OCID" \
-              --availability-domain "$AD" \
-              --shape 'VM.Standard.A1.Flex' \
-              --shape-config '{"ocpus":2,"memoryInGBs":12}' \
-              --image-id "$IMAGE_ID" \
-              --subnet-id "$OCI_SUBNET_OCID" \
-              --assign-public-ip true \
-              --display-name 'brawl-farm-vm' \
-              --boot-volume-size-in-gbs 50 \
-              --metadata file://metadata.json > launch_result.json 2> launch_error.log; then
-              cat launch_result.json
-              exit 0
-            fi
-            if ! grep -q '"status": 429' launch_error.log || [ "$attempt" -eq 3 ]; then
-              cat launch_error.log >&2
-              exit 1
-            fi
-            cat launch_error.log >&2
-            sleep $((attempt * 60))
-          done
+          oci compute instance launch --no-retry \
+            --compartment-id "$OCI_TENANCY_OCID" \
+            --availability-domain "$AD" \
+            --shape 'VM.Standard.A1.Flex' \
+            --shape-config '{"ocpus":2,"memoryInGBs":12}' \
+            --image-id "$IMAGE_ID" \
+            --subnet-id "$OCI_SUBNET_OCID" \
+            --assign-public-ip true \
+            --display-name 'brawl-farm-vm' \
+            --boot-volume-size-in-gbs 50 \
+            --metadata file://metadata.json
           exit 1
