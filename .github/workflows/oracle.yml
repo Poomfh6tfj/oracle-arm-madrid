@@ -5,14 +5,18 @@ on:
     - cron: '*/15 * * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   launch:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Install OCI CLI
-        run: pip install --upgrade oci-cli
+        run: python3 -m pip install --user --upgrade oci-cli
 
-      - name: Configure OCI CLI and Launch VM
+      - name: Configure OCI CLI and launch VM
         env:
           OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
           OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
@@ -21,11 +25,13 @@ jobs:
           OCI_PRIVATE_KEY_B64: ${{ secrets.OCI_PRIVATE_KEY_B64 }}
           OCI_SUBNET_OCID: ${{ secrets.OCI_SUBNET_OCID }}
           OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
+          OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING: 'True'
         run: |
+          set -euo pipefail
           mkdir -p ~/.oci
-          echo "$OCI_PRIVATE_KEY_B64" | base64 -d > ~/.oci/oci_api_key.pem
+          printf '%s' "$OCI_PRIVATE_KEY_B64" | base64 --decode > ~/.oci/oci_api_key.pem
           chmod 600 ~/.oci/oci_api_key.pem
-          cat <<EOF > ~/.oci/config
+          cat > ~/.oci/config <<EOF
           [DEFAULT]
           user=$OCI_USER_OCID
           fingerprint=$OCI_FINGERPRINT
@@ -33,46 +39,43 @@ jobs:
           region=$OCI_REGION
           key_file=/home/runner/.oci/oci_api_key.pem
           EOF
+          chmod 600 ~/.oci/config
 
-          echo "=== Comprobando instancias existentes ==="
-          COUNT=$(oci compute instance list \
-            --compartment-id "$OCI_TENANCY_OCID" \
-            --display-name "brawl-farm-vm" \
-            --lifecycle-state RUNNING \
-            --query 'length(data)' --raw-output 2>/dev/null || echo 0)
-          echo "COUNT=$COUNT"
+          for name in OCI_USER_OCID OCI_FINGERPRINT OCI_TENANCY_OCID OCI_REGION OCI_SUBNET_OCID OCI_SSH_PUBLIC_KEY; do
+            if [ -z "${!name}" ]; then echo "Missing GitHub secret: $name" >&2; exit 1; fi
+          done
+          if [ ! -s ~/.oci/oci_api_key.pem ]; then echo 'OCI private key is empty' >&2; exit 1; fi
 
-          if [ "${COUNT:-0}" -gt 0 ]; then
-            echo "Ya existe una instancia RUNNING."
+          echo '=== Verify OCI identity and region ==='
+          oci iam region list --query 'data[].name' --raw-output >/dev/null
+          echo "Region configured: $OCI_REGION"
+
+          echo '=== Check existing VM ==='
+          INSTANCES=$(oci compute instance list --compartment-id "$OCI_TENANCY_OCID" --all --output json | jq '[.data[] | select(."display-name" == "brawl-farm-vm" and ."lifecycle-state" != "TERMINATED")]')
+          echo "$INSTANCES"
+          if [ "$INSTANCES" != '[]' ]; then
+            echo 'A brawl-farm-vm instance already exists or is provisioning. Skipping launch.'
             exit 0
           fi
 
-          echo "=== Obteniendo dominio e imagen ==="
-          AD=$(oci iam availability-domain list \
-            --compartment-id "$OCI_TENANCY_OCID" \
-            --query "data[0].name" --raw-output)
+          echo '=== Select latest Ubuntu image compatible with A1 ==='
+          AD=$(oci iam availability-domain list --compartment-id "$OCI_TENANCY_OCID" --query 'data[0].name' --raw-output)
+          IMAGE_ID=$(oci compute image list --compartment-id "$OCI_TENANCY_OCID" --operating-system 'Canonical Ubuntu' --shape 'VM.Standard.A1.Flex' --sort-by TIMECREATED --sort-order DESC --query 'data[0].id' --raw-output)
+          if [ -z "$AD" ] || [ "$AD" = 'None' ]; then echo 'OCI returned no availability domain' >&2; exit 1; fi
+          if [ -z "$IMAGE_ID" ] || [ "$IMAGE_ID" = 'None' ]; then echo 'OCI returned no Ubuntu image compatible with VM.Standard.A1.Flex' >&2; exit 1; fi
           echo "AD=$AD"
-
-          IMAGE_ID=$(oci compute image list \
-            --compartment-id "$OCI_TENANCY_OCID" \
-            --operating-system "Canonical Ubuntu" \
-            --operating-system-version "22.04 Minimal" \
-            --shape "VM.Standard.A1.Flex" \
-            --query "data[0].id" --raw-output)
           echo "IMAGE_ID=$IMAGE_ID"
 
-          echo "=== Creando metadata SSH ==="
           python3 -c "import json, os; print(json.dumps({'ssh_authorized_keys': os.environ['OCI_SSH_PUBLIC_KEY']}))" > metadata.json
-
-          echo "=== Intentando lanzar VM ==="
+          echo '=== Launch A1 VM (2 OCPU, 12 GB) ==='
           oci compute instance launch \
             --compartment-id "$OCI_TENANCY_OCID" \
             --availability-domain "$AD" \
-            --shape "VM.Standard.A1.Flex" \
-            --shape-config '{"ocpus": 2, "memoryInGBs": 12}' \
+            --shape 'VM.Standard.A1.Flex' \
+            --shape-config '{"ocpus":2,"memoryInGBs":12}' \
             --image-id "$IMAGE_ID" \
             --subnet-id "$OCI_SUBNET_OCID" \
             --assign-public-ip true \
-            --display-name "brawl-farm-vm" \
+            --display-name 'brawl-farm-vm' \
             --boot-volume-size-in-gbs 50 \
             --metadata file://metadata.json
