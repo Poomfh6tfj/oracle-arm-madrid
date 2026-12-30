@@ -64,12 +64,12 @@ jobs:
           echo "IMAGE_ID=$IMAGE_ID"
 
           python3 -c "import json, os; print(json.dumps({'ssh_authorized_keys': os.environ['OCI_SSH_PUBLIC_KEY']}))" > metadata.json
-          echo '=== Launch A1 VM (1 OCPU, 6 GB) ==='
+          echo '=== Launch A1 VM (2 OCPU, 12 GB) ==='
           oci compute instance launch --no-retry \
             --compartment-id "$OCI_TENANCY_OCID" \
             --availability-domain "$AD" \
             --shape 'VM.Standard.A1.Flex' \
-            --shape-config '{"ocpus":1,"memoryInGBs":6}' \
+            --shape-config '{"ocpus":2,"memoryInGBs":12}' \
             --image-id "$IMAGE_ID" \
             --subnet-id "$OCI_SUBNET_OCID" \
             --assign-public-ip true \
